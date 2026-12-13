@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "package_version": 0,
+  "status": "not_published",
+  "package_file": null,
+  "notes": "No production package published yet. Add an exported encrypted .folder package under configs/ and update this manifest when the first server collection is ready."
+}
