@@ -195,9 +195,13 @@ func effectiveConnectionMethod(p ServerProfile) string {
 	return "http_upgrade"
 }
 
+func isSupportedConnectionMethod(method string) bool {
+	return method == "http_upgrade" || method == "tls_http_upgrade" || method == "tls_direct"
+}
+
 func dialProfile(p ServerProfile) (*ssh.Client, error) {
 	method := effectiveConnectionMethod(p)
-	if method != "http_upgrade" && method != "tls_http_upgrade" && method != "tls_direct" {
+	if !isSupportedConnectionMethod(method) {
 		return nil, fmt.Errorf("unsupported connection method: %s", method)
 	}
 
