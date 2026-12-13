@@ -449,6 +449,7 @@ func startEngine() {
 
 			if folder.ExpiresAt > 0 && time.Now().Unix() > folder.ExpiresAt {
 				addLog("Subscription expired. Pausing tunnel.")
+				cleanupTunnel()
 				state.mu.Lock()
 				state.Status = "EXPIRED"
 				state.Running = false
@@ -464,9 +465,22 @@ func startEngine() {
 			state.mu.Unlock()
 
 			addLog(fmt.Sprintf("Connecting to [%d/%d] %s...", state.ActiveIndex+1, len(folder.Profiles), profile.Name))
-			sshCli, err := dialProfile(profile)
+
+			// Give the current profile one quick retry before advancing rotation.
+			var sshCli *ssh.Client
+			var err error
+			for attempt := 1; attempt <= 2; attempt++ {
+				sshCli, err = dialProfile(profile)
+				if err == nil {
+					break
+				}
+				addLog(fmt.Sprintf("Connection attempt %d/2 failed: %v", attempt, err))
+				if attempt == 1 {
+					time.Sleep(time.Second)
+				}
+			}
 			if err != nil {
-				addLog("Error: " + err.Error())
+				addLog("Both attempts failed; moving to next configuration.")
 				idx++
 				time.Sleep(2 * time.Second)
 				continue
@@ -615,9 +629,7 @@ func setupAPI() {
 		state.mu.Unlock()
 
 		addLog("New config folder installed: " + folder.FolderName)
-		if folder.AutoStart {
-			startEngine()
-		}
+		startEngine()
 		w.Write([]byte(`{"ok":true}`))
 	})
 
@@ -692,9 +704,7 @@ func main() {
 	setupAPI()
 	if err := loadSavedFolder(); err == nil {
 		addLog("Loaded saved folder: " + state.FolderName)
-		if state.folder.AutoStart {
-			startEngine()
-		}
+		startEngine()
 	} else {
 		addLog("Waiting for config folder upload...")
 	}
