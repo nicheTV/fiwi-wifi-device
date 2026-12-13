@@ -1,0 +1,35 @@
+name: Go daemon check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "main.go"
+      - "main_test.go"
+      - ".github/workflows/go-check.yml"
+  pull_request:
+    paths:
+      - "main.go"
+      - "main_test.go"
+      - ".github/workflows/go-check.yml"
+
+jobs:
+  test-and-mips-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Prepare module dependencies
+        run: |
+          if [ ! -f go.mod ]; then
+            go mod init fiwi-wifi-device
+          fi
+          go get golang.org/x/crypto/ssh@v0.61.0
+      - name: Run connection method tests
+        run: go test main.go main_test.go
+      - name: Cross-compile AR750 MIPS daemon
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=softfloat \
+            go build -ldflags="-s -w" -o myvpn main.go
