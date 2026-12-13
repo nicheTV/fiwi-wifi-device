@@ -44,16 +44,17 @@ const (
 )
 
 type ServerProfile struct {
-	Name      string `json:"name"`
-	ProxyHost string `json:"proxy_host"`
-	ProxyPort int    `json:"proxy_port"`
-	UseTLS    bool   `json:"use_tls"`
-	SNI       string `json:"sni"`
-	Payload   string `json:"payload"`
-	SSHHost   string `json:"ssh_host"`
-	SSHPort   int    `json:"ssh_port"`
-	SSHUser   string `json:"ssh_user"`
-	SSHPass   string `json:"ssh_pass"`
+	Name             string `json:"name"`
+	ProxyHost        string `json:"proxy_host"`
+	ProxyPort        int    `json:"proxy_port"`
+	ConnectionMethod string `json:"connection_method,omitempty"`
+	UseTLS           bool   `json:"use_tls"`
+	SNI              string `json:"sni"`
+	Payload          string `json:"payload"`
+	SSHHost          string `json:"ssh_host"`
+	SSHPort          int    `json:"ssh_port"`
+	SSHUser          string `json:"ssh_user"`
+	SSHPass          string `json:"ssh_pass"`
 }
 
 type ConfigFolder struct {
@@ -183,7 +184,23 @@ func pinHostRoute(proxyHost string) string {
 	return targetIP
 }
 
+func effectiveConnectionMethod(p ServerProfile) string {
+	if p.ConnectionMethod != "" {
+		return p.ConnectionMethod
+	}
+	// Backward compatibility for folders created before connection_method existed.
+	if p.UseTLS {
+		return "tls_http_upgrade"
+	}
+	return "http_upgrade"
+}
+
 func dialProfile(p ServerProfile) (*ssh.Client, error) {
+	method := effectiveConnectionMethod(p)
+	if method != "http_upgrade" && method != "tls_http_upgrade" && method != "tls_direct" {
+		return nil, fmt.Errorf("unsupported connection method: %s", method)
+	}
+
 	pinnedIP := pinHostRoute(p.ProxyHost)
 	dialHost := p.ProxyHost
 	if pinnedIP != "" {
@@ -195,11 +212,12 @@ func dialProfile(p ServerProfile) (*ssh.Client, error) {
 	var err error
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 
-	if p.UseTLS {
+	if method == "tls_http_upgrade" || method == "tls_direct" {
 		sni := p.SNI
 		if sni == "" {
 			sni = p.ProxyHost
 		}
+		// Preserve the existing TLS compatibility behavior for current profiles.
 		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
 			ServerName:         sni,
 			InsecureSkipVerify: true,
@@ -214,27 +232,29 @@ func dialProfile(p ServerProfile) (*ssh.Client, error) {
 		tcpConn.SetNoDelay(true)
 	}
 
-	payload := formatPayload(p.Payload, p)
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if _, err := conn.Write([]byte(payload)); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("payload write failed: %w", err)
-	}
-
 	reader := bufio.NewReader(conn)
-	statusLine, err := reader.ReadString('\n')
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("proxy response failed: %w", err)
-	}
-	addLog("Proxy Response: " + strings.TrimSpace(statusLine))
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil || line == "\r\n" || line == "\n" {
-			break
+	if method != "tls_direct" {
+		payload := formatPayload(p.Payload, p)
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := conn.Write([]byte(payload)); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("payload write failed: %w", err)
 		}
+
+		statusLine, err := reader.ReadString('\n')
+		if err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("proxy response failed: %w", err)
+		}
+		addLog("Proxy Response: " + strings.TrimSpace(statusLine))
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || line == "\r\n" || line == "\n" {
+				break
+			}
+		}
+		conn.SetDeadline(time.Time{})
 	}
-	conn.SetDeadline(time.Time{})
 
 	wsConn := &bufferedConn{Conn: conn, r: reader}
 	sshCfg := &ssh.ClientConfig{
@@ -251,7 +271,6 @@ func dialProfile(p ServerProfile) (*ssh.Client, error) {
 	}
 	return ssh.NewClient(c, chans, reqs), nil
 }
-
 type bufferedConn struct {
 	net.Conn
 	r *bufio.Reader
