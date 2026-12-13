@@ -261,6 +261,7 @@ func dialProfile(p ServerProfile) (*ssh.Client, error) {
 	}
 
 	wsConn := &bufferedConn{Conn: conn, r: reader}
+	conn.SetDeadline(time.Now().Add(12 * time.Second))
 	sshCfg := &ssh.ClientConfig{
 		User:            p.SSHUser,
 		Auth:            []ssh.AuthMethod{ssh.Password(p.SSHPass)},
@@ -273,6 +274,7 @@ func dialProfile(p ServerProfile) (*ssh.Client, error) {
 		wsConn.Close()
 		return nil, fmt.Errorf("SSH handshake failed: %w", err)
 	}
+	conn.SetDeadline(time.Time{})
 	return ssh.NewClient(c, chans, reqs), nil
 }
 type bufferedConn struct {
