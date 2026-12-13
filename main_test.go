@@ -10,6 +10,7 @@ func TestEffectiveConnectionMethodBackwardCompatibility(t *testing.T) {
 	}{
 		{name: "legacy plain profile", profile: ServerProfile{}, want: "http_upgrade"},
 		{name: "legacy TLS profile", profile: ServerProfile{UseTLS: true}, want: "tls_http_upgrade"},
+		{name: "explicit TLS upgrade", profile: ServerProfile{ConnectionMethod: "tls_http_upgrade"}, want: "tls_http_upgrade"},
 		{name: "explicit method wins", profile: ServerProfile{ConnectionMethod: "tls_direct", UseTLS: false}, want: "tls_direct"},
 	}
 	for _, tt := range tests {
