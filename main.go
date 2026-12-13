@@ -618,16 +618,20 @@ func setupAPI() {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(struct {
 			*DaemonState
-			SignalBars  int    `json:"signal_bars"`
-			SignalDbm   int    `json:"signal_dbm"`
-			NetworkType string `json:"network_type"`
-			Carrier     string `json:"carrier"`
+			SignalAvailable bool   `json:"signal_available"`
+			SignalSource    string `json:"signal_source"`
+			SignalBars      *int   `json:"signal_bars,omitempty"`
+			SignalDbm       *int   `json:"signal_dbm,omitempty"`
+			NetworkType     string `json:"network_type,omitempty"`
+			Carrier         string `json:"carrier,omitempty"`
 		}{
-			DaemonState: state,
-			SignalBars:  sig.Bars,
-			SignalDbm:   sig.Dbm,
-			NetworkType: sig.NetworkType,
-			Carrier:     sig.Carrier,
+			DaemonState:     state,
+			SignalAvailable: sig.Available,
+			SignalSource:    sig.Source,
+			SignalBars:      sig.Bars,
+			SignalDbm:       sig.Dbm,
+			NetworkType:     sig.NetworkType,
+			Carrier:         sig.Carrier,
 		})
 	})
 
@@ -680,29 +684,39 @@ func setupAPI() {
 }
 
 type CellSignal struct {
-	Bars        int    `json:"signal_bars"`
-	Dbm         int    `json:"signal_dbm"`
-	NetworkType string `json:"network_type"`
-	Carrier     string `json:"carrier"`
+	Available   bool   `json:"signal_available"`
+	Source      string `json:"signal_source"`
+	Bars        *int   `json:"signal_bars,omitempty"`
+	Dbm         *int   `json:"signal_dbm,omitempty"`
+	NetworkType string `json:"network_type,omitempty"`
+	Carrier     string `json:"carrier,omitempty"`
 }
 
 func readCellularSignal() CellSignal {
 	out, err := exec.Command("uqmi", "-d", "/dev/cdc-wdm0", "--get-signal-info").Output()
 	if err != nil {
-		return CellSignal{Bars: 0, Dbm: -120, NetworkType: "NO MODEM", Carrier: "Fiwi Signal"}
+		return CellSignal{Source: "unavailable"}
 	}
-	var raw map[string]interface{}
-	_ = json.Unmarshal(out, &raw)
 
-	netType := "LTE"
+	var raw map[string]interface{}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return CellSignal{Source: "qmi"}
+	}
+
+	netType := ""
 	if t, ok := raw["type"].(string); ok && t != "" {
 		netType = strings.ToUpper(t)
 	}
-	dbm := -110
+
+	var dbm int
+	hasDbm := false
 	if rsrp, ok := raw["rsrp"].(float64); ok {
-		dbm = int(rsrp)
+		dbm, hasDbm = int(rsrp), true
 	} else if rssi, ok := raw["rssi"].(float64); ok {
-		dbm = int(rssi)
+		dbm, hasDbm = int(rssi), true
+	}
+	if !hasDbm {
+		return CellSignal{Source: "qmi", NetworkType: netType}
 	}
 
 	bars := 1
@@ -717,10 +731,11 @@ func readCellularSignal() CellSignal {
 		bars = 0
 	}
 	return CellSignal{
-		Bars:        bars,
-		Dbm:         dbm,
+		Available:   true,
+		Source:      "qmi",
+		Bars:        &bars,
+		Dbm:         &dbm,
 		NetworkType: netType,
-		Carrier:     "Fiwi Signal",
 	}
 }
 
