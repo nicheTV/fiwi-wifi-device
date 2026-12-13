@@ -33,3 +33,10 @@ jobs:
         run: |
           CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=softfloat \
             go build -ldflags="-s -w" -o myvpn main.go
+      - name: Upload AR750 MIPS soft-float daemon
+        uses: actions/upload-artifact@v4
+        with:
+          name: FiWi-AR750-MIPS-Softfloat
+          path: myvpn
+          if-no-files-found: error
+          retention-days: 30
