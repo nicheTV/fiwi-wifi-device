@@ -510,9 +510,7 @@ func startEngine() {
 				sshCli.Close()
 				addLog("SOCKS bind error: " + err.Error())
 				idx++
-				if waitForStop(stopCh, 2*time.Second) {
-					continue
-				}
+				waitForStop(stopCh, 2*time.Second)
 				continue
 			}
 
@@ -522,9 +520,7 @@ func startEngine() {
 				sshCli.Close()
 				addLog("tun0 start error: " + err.Error())
 				idx++
-				if waitForStop(stopCh, 2*time.Second) {
-					continue
-				}
+				waitForStop(stopCh, 2*time.Second)
 				continue
 			}
 
