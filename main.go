@@ -423,20 +423,18 @@ func cleanupTunnel() {
 	}
 }
 
-func checkTunnelHealth(sshCli *ssh.Client) error {
-	done := make(chan error, 1)
-	go func() {
-		c, err := sshCli.Dial("tcp", "gstatic.com:80")
-		if err == nil {
-			c.Close()
-		}
-		done <- err
-	}()
+func isFolderExpired(expiresAt int64, now time.Time) bool {
+	return expiresAt > 0 && !now.Before(time.Unix(expiresAt, 0))
+}
+
+func waitForStop(stopCh <-chan struct{}, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	select {
-	case err := <-done:
-		return err
-	case <-time.After(10 * time.Second):
-		return fmt.Errorf("health check timeout")
+	case <-stopCh:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -472,10 +470,17 @@ func startEngine() {
 			folder := state.folder
 			state.mu.RUnlock()
 
-			if folder.ExpiresAt > 0 && time.Now().Unix() > folder.ExpiresAt {
-				addLog("Subscription expired. Pausing tunnel.")
+			if isFolderExpired(folder.ExpiresAt, time.Now()) {
+				addLog("Subscription expired. Stopping tunnel and removing expired package.")
 				cleanupTunnel()
+				if err := os.Remove(folderPath); err != nil && !os.IsNotExist(err) {
+					addLog("Could not remove expired package: " + err.Error())
+				} else {
+					addLog("Expired package removed.")
+				}
 				state.mu.Lock()
+				state.folder = nil
+				state.TotalConfigs = 0
 				state.Status = "EXPIRED"
 				state.Running = false
 				state.mu.Unlock()
@@ -491,23 +496,12 @@ func startEngine() {
 
 			addLog(fmt.Sprintf("Connecting to [%d/%d] %s...", state.ActiveIndex+1, len(folder.Profiles), profile.Name))
 
-			// Give the current profile one quick retry before advancing rotation.
-			var sshCli *ssh.Client
-			var err error
-			for attempt := 1; attempt <= 2; attempt++ {
-				sshCli, err = dialProfile(profile)
-				if err == nil {
-					break
-				}
-				addLog(fmt.Sprintf("Connection attempt %d/2 failed: %v", attempt, err))
-				if attempt == 1 {
-					time.Sleep(time.Second)
-				}
-			}
+			// Each profile gets one attempt. On failure, advance to the next profile.
+			sshCli, err := dialProfile(profile)
 			if err != nil {
-				addLog("Both attempts failed; moving to next configuration.")
+				addLog("Connection failed; moving to next configuration: " + err.Error())
 				idx++
-				time.Sleep(2 * time.Second)
+				waitForStop(stopCh, 2*time.Second)
 				continue
 			}
 
@@ -516,7 +510,7 @@ func startEngine() {
 				sshCli.Close()
 				addLog("SOCKS bind error: " + err.Error())
 				idx++
-				time.Sleep(2 * time.Second)
+				waitForStop(stopCh, 2*time.Second)
 				continue
 			}
 
@@ -526,7 +520,7 @@ func startEngine() {
 				sshCli.Close()
 				addLog("tun0 start error: " + err.Error())
 				idx++
-				time.Sleep(2 * time.Second)
+				waitForStop(stopCh, 2*time.Second)
 				continue
 			}
 
@@ -540,6 +534,8 @@ func startEngine() {
 
 			lastTraffic.Store(time.Now().Unix())
 			kaDone := make(chan struct{})
+			// Detect SSH transport failure directly. No external destination is probed.
+			transportErr := make(chan error, 1)
 			go func(cli *ssh.Client, done <-chan struct{}) {
 				t := time.NewTicker(20 * time.Second)
 				defer t.Stop()
@@ -548,18 +544,36 @@ func startEngine() {
 					case <-done:
 						return
 					case <-t.C:
-						if time.Now().Unix()-lastTraffic.Load() >= 18 {
+						if time.Now().Unix()-lastTraffic.Load() < 18 {
+							continue
+						}
+						result := make(chan error, 1)
+						go func() {
 							_, _, err := cli.SendRequest("keepalive@openssh.com", true, nil)
+							result <- err
+						}()
+						select {
+						case err := <-result:
 							if err != nil {
+								select {
+								case transportErr <- err:
+								default:
+								}
 								return
 							}
+						case <-time.After(10 * time.Second):
+							select {
+							case transportErr <- fmt.Errorf("SSH keepalive timed out"):
+							default:
+							}
+							return
+						case <-done:
+							return
 						}
 					}
 				}
 			}(sshCli, kaDone)
 
-			// 30-Second Traffic-Aware Health Watchdog Loop
-			fails := 0
 		Watchdog:
 			for {
 				select {
@@ -575,21 +589,9 @@ func startEngine() {
 				case <-rotateCh:
 					addLog("Manual rotation triggered.")
 					break Watchdog
-				case <-time.After(30 * time.Second):
-					if time.Now().Unix()-lastTraffic.Load() < 30 {
-						fails = 0
-						continue
-					}
-					if err := checkTunnelHealth(sshCli); err != nil {
-						fails++
-						addLog(fmt.Sprintf("Idle health check warning (%d/3)...", fails))
-						if fails >= 3 {
-							addLog("Connection stalled. Rotating to next server...")
-							break Watchdog
-						}
-					} else {
-						fails = 0
-					}
+				case err := <-transportErr:
+					addLog("SSH transport failed; moving to next configuration: " + err.Error())
+					break Watchdog
 				}
 			}
 			close(kaDone)
