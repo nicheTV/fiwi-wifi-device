@@ -133,7 +133,8 @@ func decryptFolder(cipherB64 string) (*ConfigFolder, error) {
 	}
 	// Older app-generated folders may omit auto_start. Preserve their former
 	// behavior: packages without the field start automatically.
-	if _, exists := envelope["auto_start"]; !exists {
+	autoStartValue, hasAutoStart := envelope["auto_start"]
+	if !hasAutoStart || bytes.Equal(bytes.TrimSpace(autoStartValue), []byte("null")) {
 		folder.AutoStart = true
 	}
 	if err := validateFolder(&folder); err != nil {
