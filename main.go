@@ -759,12 +759,14 @@ func setupAPI() {
 			return
 		}
 
+		state.mu.RLock()
+		wasRunning := state.Running
+		state.mu.RUnlock()
 		stopEngineAndWait()
 		if err := writeFolderAtomically(folderPath, trimmed); err != nil {
-			state.mu.RLock()
-			oldFolder := state.folder
-			state.mu.RUnlock()
-			if oldFolder != nil && oldFolder.AutoStart { startEngine() }
+			if wasRunning {
+				startEngine()
+			}
 			http.Error(w, "could not install folder: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
