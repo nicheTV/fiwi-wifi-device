@@ -790,6 +790,10 @@ func setupAPI() {
 	})
 
 	http.HandleFunc("/api/control", func(w http.ResponseWriter, r *http.Request) {
+		// Serialize start/stop/rotate with folder installation so an old engine
+		// cannot be started between the upload's stop and package replacement.
+		folderInstallMu.Lock()
+		defer folderInstallMu.Unlock()
 		action := r.URL.Query().Get("action")
 		switch action {
 		case "start":
