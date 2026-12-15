@@ -630,6 +630,7 @@ func startEngine() {
 			fails := 0
 			lastHealthCheck := time.Now()
 			watchTicker := time.NewTicker(time.Second)
+			defer watchTicker.Stop()
 		Watchdog:
 			for {
 				select {
