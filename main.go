@@ -501,9 +501,7 @@ func startEngine() {
 			if err != nil {
 				addLog("Connection failed; moving to next configuration: " + err.Error())
 				idx++
-				if waitForStop(stopCh, 2*time.Second) {
-					continue
-				}
+				waitForStop(stopCh, 2*time.Second)
 				continue
 			}
 
@@ -540,24 +538,6 @@ func startEngine() {
 
 			lastTraffic.Store(time.Now().Unix())
 			kaDone := make(chan struct{})
-			go func(cli *ssh.Client, done <-chan struct{}) {
-				t := time.NewTicker(20 * time.Second)
-				defer t.Stop()
-				for {
-					select {
-					case <-done:
-						return
-					case <-t.C:
-						if time.Now().Unix()-lastTraffic.Load() >= 18 {
-							_, _, err := cli.SendRequest("keepalive@openssh.com", true, nil)
-							if err != nil {
-								return
-							}
-						}
-					}
-				}
-			}(sshCli, kaDone)
-
 			// Detect SSH transport failure directly. No external destination is probed.
 			transportErr := make(chan error, 1)
 			go func(cli *ssh.Client, done <-chan struct{}) {
