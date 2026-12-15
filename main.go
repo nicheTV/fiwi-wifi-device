@@ -123,9 +123,18 @@ func decryptFolder(cipherB64 string) (*ConfigFolder, error) {
 	if err != nil {
 		return nil, err
 	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(plain, &envelope); err != nil {
+		return nil, err
+	}
 	var folder ConfigFolder
 	if err := json.Unmarshal(plain, &folder); err != nil {
 		return nil, err
+	}
+	// Older app-generated folders may omit auto_start. Preserve their former
+	// behavior: packages without the field start automatically.
+	if _, exists := envelope["auto_start"]; !exists {
+		folder.AutoStart = true
 	}
 	if err := validateFolder(&folder); err != nil {
 		return nil, err
