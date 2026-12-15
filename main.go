@@ -27,6 +27,7 @@ import (
 var folderKey = []byte("MyVpnSecretKey2026JamaicaOpenWrt")
 
 var (
+	folderInstallMu sync.Mutex
 	lastTraffic atomic.Int64
 	activeConns atomic.Int32
 	bufPool     = sync.Pool{
@@ -730,6 +731,8 @@ func setupAPI() {
 	})
 
 	http.HandleFunc("/api/upload", func(w http.ResponseWriter, r *http.Request) {
+		folderInstallMu.Lock()
+		defer folderInstallMu.Unlock()
 		defer r.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
 		if err != nil {
