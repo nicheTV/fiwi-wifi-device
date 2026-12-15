@@ -1,36 +1,88 @@
 package main
 
-import "testing"
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func validTestFolder() *ConfigFolder {
+	return &ConfigFolder{
+		FolderName: "FiWi-Test", ExpiresAt: 0, AutoStart: true,
+		Profiles: []ServerProfile{{
+			Name: "Node 1", ProxyHost: "proxy.example.com", ProxyPort: 80,
+			ConnectionMethod: "http_upgrade", Payload: "GET / HTTP/1.1\\r\\n\\r\\n",
+			SSHHost: "ssh.example.com", SSHPort: 22, SSHUser: "test-user", SSHPass: "test-pass",
+		}},
+	}
+}
 
 func TestEffectiveConnectionMethodBackwardCompatibility(t *testing.T) {
-	tests := []struct {
-		name string
-		profile ServerProfile
-		want string
-	}{
-		{name: "legacy plain profile", profile: ServerProfile{}, want: "http_upgrade"},
-		{name: "legacy TLS profile", profile: ServerProfile{UseTLS: true}, want: "tls_http_upgrade"},
-		{name: "explicit TLS upgrade", profile: ServerProfile{ConnectionMethod: "tls_http_upgrade"}, want: "tls_http_upgrade"},
-		{name: "explicit method wins", profile: ServerProfile{ConnectionMethod: "tls_direct", UseTLS: false}, want: "tls_direct"},
+	tests := []struct { name string; profile ServerProfile; want string }{
+		{"legacy plain profile", ServerProfile{}, "http_upgrade"},
+		{"legacy TLS profile", ServerProfile{UseTLS: true}, "tls_http_upgrade"},
+		{"explicit TLS upgrade", ServerProfile{ConnectionMethod: "tls_http_upgrade"}, "tls_http_upgrade"},
+		{"explicit method wins", ServerProfile{ConnectionMethod: "tls_direct", UseTLS: false}, "tls_direct"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := effectiveConnectionMethod(tt.profile); got != tt.want {
-				t.Fatalf("effectiveConnectionMethod() = %q, want %q", got, tt.want)
-			}
-		})
-	}
+	for _, tt := range tests { t.Run(tt.name, func(t *testing.T) {
+		if got := effectiveConnectionMethod(tt.profile); got != tt.want { t.Fatalf("got %q, want %q", got, tt.want) }
+	}) }
 }
 
 func TestSupportedConnectionMethods(t *testing.T) {
 	for _, method := range []string{"http_upgrade", "tls_http_upgrade", "tls_direct"} {
-		if !isSupportedConnectionMethod(method) {
-			t.Errorf("expected %q to be supported", method)
-		}
+		if !isSupportedConnectionMethod(method) { t.Errorf("expected %q supported", method) }
 	}
 	for _, method := range []string{"", "http_connect", "unknown"} {
-		if isSupportedConnectionMethod(method) {
-			t.Errorf("expected %q to be rejected", method)
-		}
+		if isSupportedConnectionMethod(method) { t.Errorf("expected %q rejected", method) }
 	}
+}
+
+func TestValidateFolder(t *testing.T) {
+	if err := validateFolder(validTestFolder()); err != nil { t.Fatalf("valid folder rejected: %v", err) }
+	tests := []struct { name string; edit func(*ConfigFolder) }{
+		{"missing folder name", func(f *ConfigFolder) { f.FolderName = "  " }},
+		{"negative expiry", func(f *ConfigFolder) { f.ExpiresAt = -1 }},
+		{"no profiles", func(f *ConfigFolder) { f.Profiles = nil }},
+		{"too many profiles", func(f *ConfigFolder) { f.Profiles = make([]ServerProfile, 65); for i := range f.Profiles { f.Profiles[i] = validTestFolder().Profiles[0] } }},
+		{"missing proxy host", func(f *ConfigFolder) { f.Profiles[0].ProxyHost = "" }},
+		{"invalid proxy port", func(f *ConfigFolder) { f.Profiles[0].ProxyPort = 65536 }},
+		{"missing ssh host", func(f *ConfigFolder) { f.Profiles[0].SSHHost = "" }},
+		{"invalid ssh port", func(f *ConfigFolder) { f.Profiles[0].SSHPort = 0 }},
+		{"missing ssh password", func(f *ConfigFolder) { f.Profiles[0].SSHPass = "" }},
+		{"unsupported method", func(f *ConfigFolder) { f.Profiles[0].ConnectionMethod = "unknown" }},
+		{"missing upgrade payload", func(f *ConfigFolder) { f.Profiles[0].Payload = "" }},
+	}
+	for _, tt := range tests { t.Run(tt.name, func(t *testing.T) {
+		folder := validTestFolder(); tt.edit(folder)
+		if err := validateFolder(folder); err == nil { t.Fatal("invalid folder unexpectedly passed validation") }
+	}) }
+	direct := validTestFolder(); direct.Profiles[0].ConnectionMethod = "tls_direct"; direct.Profiles[0].Payload = ""
+	if err := validateFolder(direct); err != nil { t.Fatalf("tls_direct should not require payload: %v", err) }
+}
+
+func TestDecryptFolderUsesFlutterCombinedNonceCiphertextTagLayout(t *testing.T) {
+	folder := validTestFolder()
+	plain, err := json.Marshal(folder); if err != nil { t.Fatal(err) }
+	block, err := aes.NewCipher(folderKey); if err != nil { t.Fatal(err) }
+	gcm, err := cipher.NewGCM(block); if err != nil { t.Fatal(err) }
+	nonce := []byte("123456789012")
+	combined := append(append([]byte{}, nonce...), gcm.Seal(nil, nonce, plain, nil)...)
+	got, err := decryptFolder(base64.StdEncoding.EncodeToString(combined))
+	if err != nil { t.Fatalf("Flutter-compatible AES-GCM package rejected: %v", err) }
+	if got.FolderName != folder.FolderName || len(got.Profiles) != 1 || got.Profiles[0].SSHUser != folder.Profiles[0].SSHUser { t.Fatalf("decrypted folder mismatch: %#v", got) }
+}
+
+func TestWriteFolderAtomicallyReplacesCompleteFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "active.folder")
+	if err := os.WriteFile(path, []byte("old-package"), 0600); err != nil { t.Fatal(err) }
+	if err := writeFolderAtomically(path, []byte("new-package")); err != nil { t.Fatalf("atomic write failed: %v", err) }
+	got, err := os.ReadFile(path); if err != nil { t.Fatal(err) }
+	if string(got) != "new-package" { t.Fatalf("got %q, want new-package", got) }
+	info, err := os.Stat(path); if err != nil { t.Fatal(err) }
+	if info.Mode().Perm() != 0600 { t.Fatalf("permissions = %o, want 600", info.Mode().Perm()) }
 }
