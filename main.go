@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 var folderKey = []byte("MyVpnSecretKey2026JamaicaOpenWrt")
 
 var (
+	folderInstallMu sync.Mutex
 	lastTraffic atomic.Int64
 	activeConns atomic.Int32
 	bufPool     = sync.Pool{
@@ -77,6 +79,7 @@ type DaemonState struct {
 
 	folder     *ConfigFolder
 	stopChan   chan struct{}
+	engineDone chan struct{}
 	rotateChan chan struct{}
 	tunCmd     *exec.Cmd
 	sshClient  *ssh.Client
@@ -120,11 +123,60 @@ func decryptFolder(cipherB64 string) (*ConfigFolder, error) {
 	if err != nil {
 		return nil, err
 	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(plain, &envelope); err != nil {
+		return nil, err
+	}
 	var folder ConfigFolder
 	if err := json.Unmarshal(plain, &folder); err != nil {
 		return nil, err
 	}
+	// Older app-generated folders may omit auto_start. Preserve their former
+	// behavior: packages without the field start automatically.
+	autoStartValue, hasAutoStart := envelope["auto_start"]
+	if !hasAutoStart || bytes.Equal(bytes.TrimSpace(autoStartValue), []byte("null")) {
+		folder.AutoStart = true
+	}
+	if err := validateFolder(&folder); err != nil {
+		return nil, err
+	}
 	return &folder, nil
+}
+
+func validateFolder(folder *ConfigFolder) error {
+	if folder == nil { return fmt.Errorf("folder is missing") }
+	if strings.TrimSpace(folder.FolderName) == "" { return fmt.Errorf("folder_name is required") }
+	if folder.ExpiresAt < 0 { return fmt.Errorf("expires_at cannot be negative") }
+	if len(folder.Profiles) == 0 { return fmt.Errorf("folder must contain at least one profile") }
+	if len(folder.Profiles) > 64 { return fmt.Errorf("folder exceeds the 64-profile limit") }
+	for i, p := range folder.Profiles {
+		prefix := fmt.Sprintf("profile %d", i+1)
+		if strings.TrimSpace(p.Name) == "" { return fmt.Errorf("%s: name is required", prefix) }
+		if strings.TrimSpace(p.ProxyHost) == "" || strings.ContainsAny(p.ProxyHost, " \t\r\n/") { return fmt.Errorf("%s: proxy_host is invalid", prefix) }
+		if p.ProxyPort < 1 || p.ProxyPort > 65535 { return fmt.Errorf("%s: proxy_port must be between 1 and 65535", prefix) }
+		if strings.TrimSpace(p.SSHHost) == "" || strings.ContainsAny(p.SSHHost, " \t\r\n/") { return fmt.Errorf("%s: ssh_host is invalid", prefix) }
+		if p.SSHPort < 1 || p.SSHPort > 65535 { return fmt.Errorf("%s: ssh_port must be between 1 and 65535", prefix) }
+		if strings.TrimSpace(p.SSHUser) == "" || p.SSHPass == "" { return fmt.Errorf("%s: ssh_user and ssh_pass are required", prefix) }
+		method := effectiveConnectionMethod(p)
+		if !isSupportedConnectionMethod(method) { return fmt.Errorf("%s: unsupported connection_method %q", prefix, method) }
+		if method != "tls_direct" && strings.TrimSpace(p.Payload) == "" { return fmt.Errorf("%s: payload is required for %s", prefix, method) }
+	}
+	return nil
+}
+
+func writeFolderAtomically(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil { return fmt.Errorf("create folder directory: %w", err) }
+	tmp, err := os.CreateTemp(dir, ".active-folder-*")
+	if err != nil { return fmt.Errorf("create temporary folder file: %w", err) }
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0600); err != nil { tmp.Close(); return fmt.Errorf("set folder permissions: %w", err) }
+	if _, err := tmp.Write(data); err != nil { tmp.Close(); return fmt.Errorf("write temporary folder: %w", err) }
+	if err := tmp.Sync(); err != nil { tmp.Close(); return fmt.Errorf("sync temporary folder: %w", err) }
+	if err := tmp.Close(); err != nil { return fmt.Errorf("close temporary folder: %w", err) }
+	if err := os.Rename(tmpName, path); err != nil { return fmt.Errorf("activate folder file: %w", err) }
+	return nil
 }
 
 func loadSavedFolder() error {
@@ -134,6 +186,9 @@ func loadSavedFolder() error {
 	}
 	folder, err := decryptFolder(string(data))
 	if err != nil {
+		return err
+	}
+	if err := validateFolder(folder); err != nil {
 		return err
 	}
 	state.mu.Lock()
@@ -446,14 +501,30 @@ func startEngine() {
 		state.mu.Unlock()
 		return
 	}
+	if err := validateFolder(state.folder); err != nil {
+		state.Status = "INVALID_FOLDER"
+		state.Running = false
+		state.mu.Unlock()
+		addLog("Cannot start: " + err.Error())
+		return
+	}
+	if state.folder.ExpiresAt > 0 && time.Now().Unix() >= state.folder.ExpiresAt {
+		state.Status = "EXPIRED"
+		state.Running = false
+		state.mu.Unlock()
+		return
+	}
 	state.Running = true
 	state.stopChan = make(chan struct{})
+	state.engineDone = make(chan struct{})
 	stopCh := state.stopChan
+	doneCh := state.engineDone
 	state.rotateChan = make(chan struct{}, 1)
 	rotateCh := state.rotateChan
 	state.mu.Unlock()
 
 	go func() {
+		defer close(doneCh)
 		idx := 0
 		for {
 			select {
@@ -472,7 +543,15 @@ func startEngine() {
 			folder := state.folder
 			state.mu.RUnlock()
 
-			if folder.ExpiresAt > 0 && time.Now().Unix() > folder.ExpiresAt {
+			if folder == nil || len(folder.Profiles) == 0 {
+				cleanupTunnel()
+				state.mu.Lock()
+				state.Running = false
+				state.Status = "INVALID_FOLDER"
+				state.mu.Unlock()
+				return
+			}
+			if folder.ExpiresAt > 0 && time.Now().Unix() >= folder.ExpiresAt {
 				addLog("Subscription expired. Pausing tunnel.")
 				cleanupTunnel()
 				state.mu.Lock()
@@ -560,6 +639,9 @@ func startEngine() {
 
 			// 30-Second Traffic-Aware Health Watchdog Loop
 			fails := 0
+			lastHealthCheck := time.Now()
+			watchTicker := time.NewTicker(time.Second)
+			defer watchTicker.Stop()
 		Watchdog:
 			for {
 				select {
@@ -575,11 +657,19 @@ func startEngine() {
 				case <-rotateCh:
 					addLog("Manual rotation triggered.")
 					break Watchdog
-				case <-time.After(30 * time.Second):
-					if time.Now().Unix()-lastTraffic.Load() < 30 {
-						fails = 0
+				case <-watchTicker.C:
+					state.mu.RLock()
+					currentFolder := state.folder
+					state.mu.RUnlock()
+					if currentFolder != nil && currentFolder.ExpiresAt > 0 && time.Now().Unix() >= currentFolder.ExpiresAt {
+						addLog("Subscription expired while connected.")
+						break Watchdog
+					}
+					if time.Since(lastHealthCheck) < 30*time.Second || time.Now().Unix()-lastTraffic.Load() < 30 {
+						if time.Now().Unix()-lastTraffic.Load() < 30 { fails = 0 }
 						continue
 					}
+					lastHealthCheck = time.Now()
 					if err := checkTunnelHealth(sshCli); err != nil {
 						fails++
 						addLog(fmt.Sprintf("Idle health check warning (%d/3)...", fails))
@@ -592,6 +682,7 @@ func startEngine() {
 					}
 				}
 			}
+			watchTicker.Stop()
 			close(kaDone)
 			cleanupTunnel()
 			idx++
@@ -601,11 +692,25 @@ func startEngine() {
 
 func stopEngine() {
 	state.mu.Lock()
-	defer state.mu.Unlock()
 	if state.Running && state.stopChan != nil {
 		close(state.stopChan)
-		state.stopChan = nil // guard against double-close panics
+		state.stopChan = nil
 	}
+	state.mu.Unlock()
+}
+
+func stopEngineAndWait() {
+	state.mu.Lock()
+	var done <-chan struct{}
+	if state.Running && state.stopChan != nil {
+		close(state.stopChan)
+		state.stopChan = nil
+		done = state.engineDone
+	} else if state.engineDone != nil {
+		done = state.engineDone
+	}
+	state.mu.Unlock()
+	if done != nil { <-done }
 }
 
 func setupAPI() {
@@ -636,33 +741,59 @@ func setupAPI() {
 	})
 
 	http.HandleFunc("/api/upload", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
+		folderInstallMu.Lock()
+		defer folderInstallMu.Unlock()
+		defer r.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
 		if err != nil {
-			http.Error(w, "read error", 400)
+			http.Error(w, "read error", http.StatusBadRequest)
 			return
 		}
-		folder, err := decryptFolder(string(body))
-		if err != nil {
-			http.Error(w, "invalid or corrupt folder file", 400)
+		if len(body) > 1<<20 {
+			http.Error(w, "folder file exceeds 1 MiB", http.StatusRequestEntityTooLarge)
 			return
 		}
-		os.WriteFile(folderPath, bytes.TrimSpace(body), 0600)
-		stopEngine()
-		time.Sleep(500 * time.Millisecond)
+		trimmed := bytes.TrimSpace(body)
+		folder, err := decryptFolder(string(trimmed))
+		if err != nil {
+			http.Error(w, "invalid or incompatible folder file: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		state.mu.RLock()
+		wasRunning := state.Running
+		state.mu.RUnlock()
+		stopEngineAndWait()
+		if err := writeFolderAtomically(folderPath, trimmed); err != nil {
+			if wasRunning {
+				startEngine()
+			}
+			http.Error(w, "could not install folder: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 
 		state.mu.Lock()
 		state.folder = folder
 		state.FolderName = folder.FolderName
 		state.ExpiresAt = folder.ExpiresAt
 		state.TotalConfigs = len(folder.Profiles)
+		state.ActiveIndex = 0
+		state.ActiveName = ""
+		state.Status = "STOPPED"
 		state.mu.Unlock()
 
 		addLog("New config folder installed: " + folder.FolderName)
-		startEngine()
+		if folder.AutoStart { startEngine() }
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"ok":true}`))
 	})
 
 	http.HandleFunc("/api/control", func(w http.ResponseWriter, r *http.Request) {
+		// Serialize start/stop/rotate with folder installation so an old engine
+		// cannot be started between the upload's stop and package replacement.
+		folderInstallMu.Lock()
+		defer folderInstallMu.Unlock()
 		action := r.URL.Query().Get("action")
 		switch action {
 		case "start":
@@ -744,7 +875,17 @@ func main() {
 	setupAPI()
 	if err := loadSavedFolder(); err == nil {
 		addLog("Loaded saved folder: " + state.FolderName)
-		startEngine()
+		state.mu.RLock()
+		autoStart := state.folder != nil && state.folder.AutoStart
+		state.mu.RUnlock()
+		if autoStart {
+			startEngine()
+		} else {
+			state.mu.Lock()
+			state.Status = "STOPPED"
+			state.mu.Unlock()
+			addLog("Saved folder is installed with auto_start disabled.")
+		}
 	} else {
 		addLog("Waiting for config folder upload...")
 	}
