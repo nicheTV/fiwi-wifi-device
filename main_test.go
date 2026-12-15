@@ -77,6 +77,27 @@ func TestDecryptFolderUsesFlutterCombinedNonceCiphertextTagLayout(t *testing.T) 
 	if got.FolderName != folder.FolderName || len(got.Profiles) != 1 || got.Profiles[0].SSHUser != folder.Profiles[0].SSHUser { t.Fatalf("decrypted folder mismatch: %#v", got) }
 }
 
+func TestLegacyFolderWithoutAutoStartDefaultsToTrue(t *testing.T) {
+	folder := validTestFolder()
+	plain, err := json.Marshal(folder)
+	if err != nil { t.Fatal(err) }
+	var payload map[string]any
+	if err := json.Unmarshal(plain, &payload); err != nil { t.Fatal(err) }
+	delete(payload, "auto_start")
+	plain, err = json.Marshal(payload)
+	if err != nil { t.Fatal(err) }
+
+	block, err := aes.NewCipher(folderKey)
+	if err != nil { t.Fatal(err) }
+	gcm, err := cipher.NewGCM(block)
+	if err != nil { t.Fatal(err) }
+	nonce := []byte("abcdefghijkl")
+	combined := append(append([]byte{}, nonce...), gcm.Seal(nil, nonce, plain, nil)...)
+	decoded, err := decryptFolder(base64.StdEncoding.EncodeToString(combined))
+	if err != nil { t.Fatalf("legacy folder rejected: %v", err) }
+	if !decoded.AutoStart { t.Fatal("legacy folder without auto_start must retain automatic startup") }
+}
+
 func TestWriteFolderAtomicallyReplacesCompleteFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "active.folder")
 	if err := os.WriteFile(path, []byte("old-package"), 0600); err != nil { t.Fatal(err) }
