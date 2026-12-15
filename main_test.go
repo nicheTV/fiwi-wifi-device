@@ -77,6 +77,18 @@ func TestDecryptFolderUsesFlutterCombinedNonceCiphertextTagLayout(t *testing.T) 
 	if got.FolderName != folder.FolderName || len(got.Profiles) != 1 || got.Profiles[0].SSHUser != folder.Profiles[0].SSHUser { t.Fatalf("decrypted folder mismatch: %#v", got) }
 }
 
+func TestFlutterAESGCMFixtureDecryptsInGoDaemon(t *testing.T) {
+	const fixture = "AAECAwQFBgcICQoLbOewT9pJBqDOa5O+Tu5k7XcOTumzjCO+1aOvzrh1ecKj7wfJ9m23PyD9w+vhfr2u4zwBff60qgTdJaf9ycqbzB24sf+LR6AJkry1DP6aVRprgHk+JQaQZ0njXxZ/evPxoZUf4nhJCagrfLXrrk1lM3BdwBiw7M/kcgaXBnpnyn2uhzVfsBPkW5HTWsQios0qAo4+WM6UYKz5Wv44pD/Cx5Flmf/HU7sfK6nxefgxPvYgnsb30mK/Gu9c6hwIYqNPdRcw9dXB0Jh6rn0Nr3rOMZOAMfwaYC331IeW8nGVv/zMr1eDutaitaq5BoEU8gEIZO+5uHQcq+kkHQ7qGwh9IIUZvcvdQbtLYgsj2nMvlToEnAK1wnGp3Uo2Lj5YudFQYQL8MMZr5W86VJGWlQLFVpqbX6qd+mqJ4E2xLnEuvPNUEURHKW1gNoy4J/vF9AhntR68ssEqeMME"
+	folder, err := decryptFolder(fixture)
+	if err != nil { t.Fatalf("Go daemon could not decrypt Flutter fixture: %v", err) }
+	if folder.FolderName != "FiWi-Test" || folder.AutoStart || len(folder.Profiles) != 1 {
+		t.Fatalf("unexpected decoded fixture: %#v", folder)
+	}
+	if folder.Profiles[0].SSHUser != "test-user" || folder.Profiles[0].ProxyPort != 80 {
+		t.Fatalf("fixture profile mismatch: %#v", folder.Profiles[0])
+	}
+}
+
 func TestLegacyFolderWithoutAutoStartDefaultsToTrue(t *testing.T) {
 	folder := validTestFolder()
 	plain, err := json.Marshal(folder)
