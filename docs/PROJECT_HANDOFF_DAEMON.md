@@ -268,3 +268,29 @@ Deployment constraints:
 
 ---
 **Handoff rule:** preserve the working gateway and its current HTTP-payload → 101 → SSH route. Inspect first, make the smallest necessary change, and do not claim a test or deployment occurred unless it actually did.
+
+
+## 17. Recovery and subscription decisions — 2026-12-14
+
+### Daemon recovery implementation direction
+
+- A server profile receives one connection attempt per rotation cycle. A failed attempt advances to the next profile; there is no immediate second attempt against the same profile.
+- The daemon does not probe an unrelated public destination such as `gstatic.com:80`.
+- Idle transport monitoring uses the existing SSH keepalive request, with a bounded response wait. A transport failure or timeout advances to the next profile.
+- Profile retry delays are interruptible by a stop request.
+- Kernel congestion control remains unchanged. The observed AR750 reports CUBIC as active and only Reno/CUBIC as available; BBR and Westwood are not currently available in that kernel configuration.
+
+### Subscription package lifecycle
+
+- The encrypted `active.folder` package is the subscription unit. Hardware-ID binding is not part of the current design.
+- Planned subscription terms are three months and six months.
+- Expiration is represented by the package's `expires_at` timestamp.
+- The daemon removes `/etc/myvpn/active.folder` only when it detects that the installed package has expired; there is no periodic cleanup task.
+- At the expiry boundary, the daemon stops the tunnel, attempts to remove the expired package, clears the in-memory folder, and reports `EXPIRED`.
+- A corrected configuration package must preserve the existing subscription expiry. Replacing configuration must not silently renew the term.
+- Package issuance metadata and cryptographic issuer verification remain separate pending work. AES-GCM encryption alone is not proof of issuer authenticity when the encryption key is shared with the client application.
+
+### Explicitly deferred
+
+- Upload/restart sequencing and atomic installation are a separate task. The current fixed 500 ms restart delay remains unreviewed and must not be treated as reliable shutdown confirmation.
+- Do not deploy this branch to the live router until the daemon tests and AR750 MIPS cross-build pass, followed by a controlled device test.
