@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestEffectiveConnectionMethodBackwardCompatibility(t *testing.T) {
 	tests := []struct {
@@ -32,5 +35,27 @@ func TestSupportedConnectionMethods(t *testing.T) {
 		if isSupportedConnectionMethod(method) {
 			t.Errorf("expected %q to be rejected", method)
 		}
+	}
+}
+
+func TestIsFolderExpired(t *testing.T) {
+	expiry := int64(2000000000)
+	tests := []struct {
+		name      string
+		expiresAt int64
+		now       time.Time
+		want      bool
+	}{
+		{name: "no expiry", expiresAt: 0, now: time.Unix(expiry, 0), want: false},
+		{name: "before expiry", expiresAt: expiry, now: time.Unix(expiry-1, 0), want: false},
+		{name: "at expiry", expiresAt: expiry, now: time.Unix(expiry, 0), want: true},
+		{name: "after expiry", expiresAt: expiry, now: time.Unix(expiry+1, 0), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isFolderExpired(tt.expiresAt, tt.now); got != tt.want {
+				t.Fatalf("isFolderExpired(%d, %v) = %v, want %v", tt.expiresAt, tt.now, got, tt.want)
+			}
+		})
 	}
 }
