@@ -41,15 +41,15 @@ func main() {
 		Profiles: []ServerProfile{
 			{
 				Name:      "Server 1",
-				ProxyHost: "discoverflow.co", // Replace with your CDN/Proxy IP or domain
+				ProxyHost: "proxy.example.com", // Replace with your CDN/Proxy IP or domain
 				ProxyPort: 80,                // Replace with 80, 8880, 443, etc.
 				UseTLS:    false,
 				SNI:       "",
 				Payload:   "GET / HTTP/1.1[crlf]Host: [host][crlf]Host: facebook.com[crlf]Service: SSH[crlf]ModeX: Bypass[crlf]Upgrade: websocket[crlf][crlf]",
-				SSHHost:   "txtunnel1.arprovpn.win", // Replace with your SSH host
+				SSHHost:   "ssh.example.com", // Replace with your SSH host
 				SSHPort:   1194,                     // Replace with your SSH port
-				SSHUser:   "txtunnel",               // Replace with your SSH user
-				SSHPass:   "txtunnel",               // Replace with your SSH pass
+				SSHUser:   "YOUR_SSH_USER",               // Replace with your SSH user
+				SSHPass:   "YOUR_SSH_PASS",               // Replace with your SSH pass
 			},
 		},
 	}

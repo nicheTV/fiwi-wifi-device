@@ -268,3 +268,18 @@ Deployment constraints:
 
 ---
 **Handoff rule:** preserve the working gateway and its current HTTP-payload → 101 → SSH route. Inspect first, make the smallest necessary change, and do not claim a test or deployment occurred unless it actually did.
+
+## 12. Status update (2026-12-22)
+
+- Reconciled PR #1 (`fix/daemon-recovery-expiry`) and PR #2 (`feature/config-folder-contract`) on branch `integration/reconcile-prs-and-fixes`:
+  - Single connection attempt per profile before rotating, bounded SSH keepalive watchdog (no `gstatic.com:80` probe), and interruptible backoff.
+  - Expiry boundary helper `isFolderExpired()` stops the tunnel, removes `/etc/myvpn/active.folder`, clears in-memory state, and reports `EXPIRED`.
+  - Folder/profile schema validation, atomic temp-file + fsync + `0600` + rename install, serialized `folderInstallMu`, `stopEngineAndWait()`, and `auto_start` enforcement.
+  - Fixed redundant loop-scoped `defer watchTicker.Stop()` in `startEngine()`.
+  - Added `POST /api/logs/clear` (`clearLogs()`) for the 100-entry rolling in-memory buffer.
+  - Replaced hardcoded sample values in `pack.go` with placeholders.
+- Cellular signal API (`bdf4040`) already returns `signal_available`, `signal_source`, and optional `*int` `signal_bars`/`signal_dbm` (no fabricated `-120 dBm` / `"NO MODEM"`).
+- CI (`0a977ee`) uploads the `FiWi-AR750-MIPS-Softfloat` binary artifact.
+- **Verified locally:** all unit tests pass (`go test -v main.go main_test.go`) and AR750 MIPS soft-float cross-compile succeeds.
+- **Still pending physical hardware:** LinkZone `192.168.1.1` JS SDK read-only inspection, controlled AR750 deployment/test of the new binary, and publishing the first encrypted `.folder` in `configs/`.
+
