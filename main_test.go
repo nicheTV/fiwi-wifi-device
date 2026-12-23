@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func validTestFolder() *ConfigFolder {
@@ -118,4 +119,39 @@ func TestWriteFolderAtomicallyReplacesCompleteFile(t *testing.T) {
 	if string(got) != "new-package" { t.Fatalf("got %q, want new-package", got) }
 	info, err := os.Stat(path); if err != nil { t.Fatal(err) }
 	if info.Mode().Perm() != 0600 { t.Fatalf("permissions = %o, want 600", info.Mode().Perm()) }
+}
+
+func TestIsFolderExpired(t *testing.T) {
+	expiry := int64(2000000000)
+	tests := []struct {
+		name      string
+		expiresAt int64
+		now       time.Time
+		want      bool
+	}{
+		{name: "no expiry", expiresAt: 0, now: time.Unix(expiry, 0), want: false},
+		{name: "before expiry", expiresAt: expiry, now: time.Unix(expiry-1, 0), want: false},
+		{name: "at expiry", expiresAt: expiry, now: time.Unix(expiry, 0), want: true},
+		{name: "after expiry", expiresAt: expiry, now: time.Unix(expiry+1, 0), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isFolderExpired(tt.expiresAt, tt.now); got != tt.want {
+				t.Fatalf("isFolderExpired(%d, %v) = %v, want %v", tt.expiresAt, tt.now, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClearLogs(t *testing.T) {
+	clearLogs()
+	addLog("entry 1")
+	addLog("entry 2")
+	clearLogs()
+	state.mu.RLock()
+	got := len(state.Logs)
+	state.mu.RUnlock()
+	if got != 0 {
+		t.Fatalf("expected 0 logs after clearLogs(), got %d", got)
+	}
 }
